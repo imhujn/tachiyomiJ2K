@@ -390,8 +390,8 @@ abstract class PagerViewer(
         setChaptersInternal(chapters)
         if (!hasMoved) {
             activity.isScrollingThroughPagesOrChapters = true
-            chapters.currChapter.pages?.let { pages ->
-                moveToPage(pages[chapters.currChapter.requestedPage], false)
+            chapters.currChapter.pages?.takeIf { it.isNotEmpty() }?.let { pages ->
+                moveToPage(pages[chapters.currChapter.requestedPage.coerceIn(0, pages.lastIndex)], false)
             }
             activity.isScrollingThroughPagesOrChapters = false
         }
@@ -401,7 +401,11 @@ abstract class PagerViewer(
     }
 
     fun updateShifting(page: ReaderPage? = null) {
-        adapter.pageToShift = page ?: adapter.joinedItems[pager.currentItem].first as? ReaderPage
+        adapter.pageToShift = page ?: adapter.joinedItems.getOrNull(pager.currentItem)?.first as? ReaderPage
+    }
+
+    fun setShiftedPage(page: ReaderPage?) {
+        adapter.pageToShift = page
     }
 
     fun getShiftedPage(): ReaderPage? = adapter.pageToShift
@@ -435,8 +439,8 @@ abstract class PagerViewer(
         // Layout the pager once a chapter is being set
         if (pager.isGone) {
             Timber.d("Pager first layout")
-            val pages = chapters.currChapter.pages ?: return
-            moveToPage(pages[chapters.currChapter.requestedPage])
+            val pages = chapters.currChapter.pages?.takeIf { it.isNotEmpty() } ?: return
+            moveToPage(pages[chapters.currChapter.requestedPage.coerceIn(0, pages.lastIndex)])
             pager.isVisible = true
         }
         activity.invalidateOptionsMenu()

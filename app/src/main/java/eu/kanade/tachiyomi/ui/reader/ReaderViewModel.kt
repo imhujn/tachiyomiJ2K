@@ -115,6 +115,38 @@ class ReaderViewModel(
         }
 
     /**
+     * Session-level double-page shift state carried across orientation changes and chapter switches.
+     */
+    private var sessionShiftDoublePage: Boolean? = savedState.get<Boolean>(KEY_SHIFT_DOUBLE_PAGES)
+        set(value) {
+            if (value != null) {
+                savedState[KEY_SHIFT_DOUBLE_PAGES] = value
+            } else {
+                savedState.remove<Boolean>(KEY_SHIFT_DOUBLE_PAGES)
+            }
+            field = value
+        }
+
+    /**
+     * Per-chapter shift snapshots for the active reading session.
+     */
+    private val chapterShiftStates =
+        mutableMapOf<Long, ChapterShiftState>().apply {
+            val savedChapterId = savedState.get<Long>(KEY_SHIFTED_CHAPTER_ID)
+            val savedShift = savedState.get<Boolean>(KEY_SHIFT_DOUBLE_PAGES)
+            if (savedChapterId != null && savedShift != null) {
+                put(
+                    savedChapterId,
+                    ChapterShiftState(
+                        shiftDoublePage = savedShift,
+                        shiftedPageIndex = savedState.get<Int>(KEY_SHIFTED_PAGE_INDEX),
+                        manuallyShifted = savedState.get<Boolean>(KEY_MANUALLY_SHIFTED_PAGES) ?: false,
+                    ),
+                )
+            }
+        }
+
+    /**
      * The chapter loader for the loaded manga. It'll be null until [manga] is set.
      */
     private var loader: ChapterLoader? = null
@@ -1092,12 +1124,70 @@ class ReaderViewModel(
             .subscribe()
     }
 
+    fun updateShiftState(
+        chapterId: Long?,
+        shiftDoublePage: Boolean,
+        shiftedPageIndex: Int?,
+        manuallyShifted: Boolean,
+    ) {
+        sessionShiftDoublePage = shiftDoublePage
+        if (chapterId != null) {
+            chapterShiftStates[chapterId] =
+                ChapterShiftState(
+                    shiftDoublePage = shiftDoublePage,
+                    shiftedPageIndex = if (shiftDoublePage) shiftedPageIndex else null,
+                    manuallyShifted = manuallyShifted,
+                )
+            savedState[KEY_SHIFTED_CHAPTER_ID] = chapterId
+            if (shiftDoublePage && shiftedPageIndex != null) {
+                savedState[KEY_SHIFTED_PAGE_INDEX] = shiftedPageIndex
+            } else {
+                savedState.remove<Int>(KEY_SHIFTED_PAGE_INDEX)
+            }
+            savedState[KEY_MANUALLY_SHIFTED_PAGES] = manuallyShifted
+        }
+    }
+
+    fun getChapterShiftState(chapterId: Long?): ChapterShiftState? = chapterId?.let { chapterShiftStates[it] }
+
+    /**
+     * Resolves the effective shift state for [chapterId]:
+     * - Returns the exact saved snapshot if [chapterId] already has one in this session.
+     * - Otherwise inherits [sessionShiftDoublePage] with [ChapterShiftState.manuallyShifted] = false
+     *   so automatic cover/padding detection can still adjust a newly entered chapter.
+     */
+    fun resolveShiftStateForChapter(chapterId: Long?): ChapterShiftState? {
+        if (chapterId != null) {
+            chapterShiftStates[chapterId]?.let { return it }
+        }
+        return sessionShiftDoublePage?.let {
+            ChapterShiftState(
+                shiftDoublePage = it,
+                shiftedPageIndex = null,
+                manuallyShifted = false,
+            )
+        }
+    }
+
+    data class ChapterShiftState(
+        val shiftDoublePage: Boolean,
+        val shiftedPageIndex: Int? = null,
+        val manuallyShifted: Boolean = false,
+    )
+
     data class State(
         val manga: Manga? = null,
         val viewerChapters: ViewerChapters? = null,
         val isLoadingAdjacentChapter: Boolean = false,
         val lastPage: Int? = null,
     )
+
+    companion object {
+        private const val KEY_SHIFT_DOUBLE_PAGES = "shift_double_pages"
+        private const val KEY_SHIFTED_PAGE_INDEX = "shifted_page_index"
+        private const val KEY_SHIFTED_CHAPTER_ID = "shifted_chapter_id"
+        private const val KEY_MANUALLY_SHIFTED_PAGES = "manually_shifted_pages"
+    }
 
     sealed class Event {
         object ReloadViewerChapters : Event()

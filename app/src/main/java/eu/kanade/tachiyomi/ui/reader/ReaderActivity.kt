@@ -224,10 +224,6 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
 
     var isLoading = false
 
-    private var lastShiftDoubleState: Boolean? = null
-    private var indexPageToShift: Int? = null
-    private var indexChapterToShift: Long? = null
-
     private var lastCropRes = 0
     var manuallyShiftedPages = false
         private set
@@ -253,10 +249,6 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
 
     companion object {
-        const val SHIFT_DOUBLE_PAGES = "shiftingDoublePages"
-        const val SHIFTED_PAGE_INDEX = "shiftedPageIndex"
-        const val SHIFTED_CHAP_INDEX = "shiftedChapterIndex"
-
         const val TRANSITION_NAME = "${BuildConfig.APPLICATION_ID}.TRANSITION_NAME"
         const val VISIBLE_CHAPTERS = "${BuildConfig.APPLICATION_ID}.VISIBLE_CHAPTERS"
 
@@ -396,18 +388,6 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
 
         if (savedInstanceState != null) {
             menuVisible = savedInstanceState.getBoolean(::menuVisible.name)
-            lastShiftDoubleState =
-                savedInstanceState
-                    .getBoolean(SHIFT_DOUBLE_PAGES)
-                    .takeIf { savedInstanceState.containsKey(SHIFT_DOUBLE_PAGES) }
-            indexPageToShift =
-                savedInstanceState
-                    .getInt(SHIFTED_PAGE_INDEX, Int.MIN_VALUE)
-                    .takeIf { it != Int.MIN_VALUE }
-            indexChapterToShift =
-                savedInstanceState
-                    .getLong(SHIFTED_CHAP_INDEX, Long.MIN_VALUE)
-                    .takeIf { it != Long.MIN_VALUE }
             binding.readerNav.root.isInvisible = !menuVisible
         } else {
             binding.readerNav.root.isInvisible = true
@@ -530,18 +510,6 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
      */
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(::menuVisible.name, menuVisible)
-        (viewer as? PagerViewer)?.let { pViewer ->
-            val config = pViewer.config
-            if (config.doublePages) {
-                outState.putBoolean(SHIFT_DOUBLE_PAGES, config.shiftDoublePage)
-            }
-            if (config.shiftDoublePage && config.doublePages) {
-                pViewer.getShiftedPage()?.let {
-                    outState.putInt(SHIFTED_PAGE_INDEX, it.index)
-                    outState.putLong(SHIFTED_CHAP_INDEX, it.chapter.chapter.id ?: 0L)
-                }
-            }
-        }
         viewModel.onSaveInstanceState()
         super.onSaveInstanceState(outState)
     }
@@ -847,8 +815,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_shift_double_page -> {
-                shiftDoublePages()
-                manuallyShiftedPages = true
+                shiftDoublePages(manual = true)
             }
             else -> return super.onOptionsItemSelected(item)
         }
@@ -858,12 +825,24 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     fun shiftDoublePages(
         forceShift: Boolean? = null,
         page: ReaderPage? = null,
+        manual: Boolean = false,
     ) {
         (viewer as? PagerViewer)?.let { pViewer ->
             if (forceShift == pViewer.config.shiftDoublePage) return
             pViewer.config.shiftDoublePage = !pViewer.config.shiftDoublePage
+            if (manual) {
+                manuallyShiftedPages = true
+            }
             viewModel.state.value.viewerChapters?.let {
                 pViewer.updateShifting(page)
+                val shiftedPage = pViewer.getShiftedPage()
+                val chapterId = shiftedPage?.chapter?.chapter?.id ?: it.currChapter.chapter.id
+                viewModel.updateShiftState(
+                    chapterId = chapterId,
+                    shiftDoublePage = pViewer.config.shiftDoublePage,
+                    shiftedPageIndex = if (pViewer.config.shiftDoublePage) shiftedPage?.index else null,
+                    manuallyShifted = manuallyShiftedPages,
+                )
                 pViewer.setChaptersDoubleShift(it)
                 invalidateOptionsMenu()
             }
@@ -1167,8 +1146,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
 
         binding.chaptersSheet.shiftPageButton.setOnClickListener {
-            shiftDoublePages()
-            manuallyShiftedPages = true
+            shiftDoublePages(manual = true)
         }
 
         binding.readerNav.leftChapter.setOnClickListener { loadAdjacentChapter(false) }
@@ -1646,7 +1624,11 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             if (preferences.pageLayout().get() == PageLayout.AUTOMATIC.value) {
                 setDoublePageMode(newViewer)
             }
-            lastShiftDoubleState?.let { newViewer.config.shiftDoublePage = it }
+            val currentChapterId = viewModel.getCurrentChapter()?.chapter?.id
+            viewModel.resolveShiftStateForChapter(currentChapterId)?.let { shiftState ->
+                newViewer.config.shiftDoublePage = shiftState.shiftDoublePage
+                manuallyShiftedPages = shiftState.manuallyShifted
+            }
         }
 
         binding.navigationOverlay.isLTR = viewer !is R2LPagerViewer
@@ -1694,6 +1676,18 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         viewModel.setReadStartTime()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val pViewer = viewer as? PagerViewer ?: return
+        if (pViewer.config.autoDoublePages) {
+            val oldDoublePages = pViewer.config.doublePages
+            val newDoublePages = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+            if (oldDoublePages != newDoublePages) {
+                reloadChapters(newDoublePages, force = false)
+            }
+        }
+    }
+
     override fun onMultiWindowModeChanged(
         isInMultiWindowMode: Boolean,
         newConfig: Configuration,
@@ -1714,7 +1708,6 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         force: Boolean = false,
     ) {
         val pViewer = viewer as? PagerViewer ?: return
-        pViewer.updateShifting()
         if (!force && pViewer.config.autoDoublePages) {
             setDoublePageMode(pViewer)
         } else {
@@ -1723,14 +1716,30 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 pViewer.config.splitPages = preferences.automaticSplitsPage().get() && !pViewer.config.doublePages
             }
         }
-        if (doublePages) {
-            // If we're moving from single to double, we want the current page to be the first page
+        val effectiveDoublePages = pViewer.config.doublePages
+        if (effectiveDoublePages) {
+            // If we're moving from single to double, we want the current page to stay anchored
             val currentIndex =
                 binding.readerNav.pageSeekbar.value
                     .roundToInt()
-            viewModel.getCurrentChapter()?.requestedPage = currentIndex
+            val currChapter = viewModel.getCurrentChapter()
+            currChapter?.requestedPage = currentIndex
             pViewer.hasMoved = false
-            pViewer.config.shiftDoublePage = shouldShiftDoublePages(currentIndex)
+            val savedState = viewModel.resolveShiftStateForChapter(currChapter?.chapter?.id)
+            if (savedState != null) {
+                pViewer.config.shiftDoublePage = savedState.shiftDoublePage
+                val shiftPage =
+                    if (savedState.shiftDoublePage && savedState.shiftedPageIndex != null) {
+                        currChapter?.pages?.find { it.index == savedState.shiftedPageIndex }
+                    } else {
+                        null
+                    }
+                pViewer.setShiftedPage(shiftPage)
+                manuallyShiftedPages = savedState.manuallyShifted
+            } else {
+                pViewer.updateShifting()
+                pViewer.config.shiftDoublePage = shouldShiftDoublePages(currentIndex)
+            }
         }
         viewModel.state.value.viewerChapters?.let {
             pViewer.setChaptersDoubleShift(it)
@@ -1753,12 +1762,25 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     fun setChapters(viewerChapters: ViewerChapters) {
         binding.pleaseWait.clearAnimation()
         binding.pleaseWait.isVisible = false
-        if (indexChapterToShift != null && indexPageToShift != null) {
-            viewerChapters.currChapter.pages?.find { it.index == indexPageToShift && it.chapter.chapter.id == indexChapterToShift }?.let {
-                (viewer as? PagerViewer)?.updateShifting(it)
+        val currChapter = viewerChapters.currChapter
+        val shiftState = viewModel.resolveShiftStateForChapter(currChapter.chapter.id)
+        (viewer as? PagerViewer)?.let { pViewer ->
+            if (shiftState != null) {
+                pViewer.config.shiftDoublePage = shiftState.shiftDoublePage
+                val shiftPage =
+                    if (shiftState.shiftDoublePage && shiftState.shiftedPageIndex != null) {
+                        currChapter.pages?.find { it.index == shiftState.shiftedPageIndex }
+                    } else {
+                        null
+                    }
+                pViewer.setShiftedPage(shiftPage)
+                manuallyShiftedPages = shiftState.manuallyShifted
+            } else {
+                pViewer.setShiftedPage(null)
+                manuallyShiftedPages = false
             }
-            indexChapterToShift = null
-            indexPageToShift = null
+        } ?: run {
+            manuallyShiftedPages = false
         }
         val currentChapterPageCount = viewerChapters.currChapter.pages?.size ?: 1
         binding.readerNav.root.visibility =
@@ -1768,10 +1790,6 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                     .isCollapsed() -> View.VISIBLE
                 else -> View.INVISIBLE
             }
-        if (lastShiftDoubleState == null) {
-            manuallyShiftedPages = false
-        }
-        lastShiftDoubleState = null
         viewer?.setChapters(viewerChapters)
         intentPageNumber?.let { moveToPageIndex(it) }
         intentPageNumber = null

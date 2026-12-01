@@ -64,13 +64,18 @@ class PagerViewerAdapter(
             // We only need to add the last few pages of the previous chapter, because it'll be
             // selected as the current chapter when one of those pages is selected.
             val prevPages = chapters.prevChapter.pages
-            // We will take an even number of pages if the page count if even
-            // however we should take account full pages when deciding
+            // We will take an even number of pages if the page count is even
+            // however we should take account full pages and any shift offset when deciding
+            val prevShifted =
+                viewer.activity.viewModel
+                    .getChapterShiftState(chapters.prevChapter.chapter.id)
+                    ?.shiftDoublePage
+                    ?: (prevPages?.any { it.shiftedPage } == true)
             val numberOfFullPages =
                 (
-                    chapters.prevChapter.pages?.count { it.fullPage == true || it.isolatedPage }
+                    prevPages?.count { it.fullPage == true || it.isolatedPage }
                         ?: 0
-                )
+                ) + (if (prevShifted) 1 else 0)
             if (prevPages != null) {
                 newItems.addAll(prevPages.takeLast(if ((prevPages.size + numberOfFullPages) % 2 == 0) 2 else 3))
             }
@@ -267,11 +272,25 @@ class PagerViewerAdapter(
                     it?.shiftedPage = false
                     it?.firstHalf = null
                 }
+                val segmentChapter = items.firstOrNull()?.chapter
+                val isCurrentChapterSegment = segmentChapter == currentChapter
+                val startsAtChapterStart = items.firstOrNull()?.index == 0
+                val shouldShiftSegment =
+                    when {
+                        isCurrentChapterSegment -> viewer.config.shiftDoublePage
+                        // Truncated previous-chapter tail slices are already parity-aligned via takeLast(2 or 3)
+                        !startsAtChapterStart -> false
+                        else ->
+                            viewer.activity.viewModel
+                                .resolveShiftStateForChapter(segmentChapter?.chapter?.id)
+                                ?.shiftDoublePage
+                                ?: viewer.config.shiftDoublePage
+                    }
                 // Step 3: If pages have been shifted,
-                if (viewer.config.shiftDoublePage) {
+                if (shouldShiftSegment) {
                     run loop@{
-                        var index = items.indexOf(pageToShift)
-                        if (pageToShift?.fullPage == true) {
+                        var index = if (isCurrentChapterSegment) items.indexOf(pageToShift) else -1
+                        if (isCurrentChapterSegment && pageToShift?.fullPage == true) {
                             index = max(0, index - 1)
                         }
                         // Go from the current page and work your way back to the first page,

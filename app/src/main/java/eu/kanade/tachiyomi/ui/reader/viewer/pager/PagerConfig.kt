@@ -55,12 +55,6 @@ class PagerConfig(
     var shiftDoublePage = false
 
     var doublePages = preferences.pageLayout().get() == PageLayout.DOUBLE_PAGES.value
-        set(value) {
-            field = value
-            if (!value) {
-                shiftDoublePage = false
-            }
-        }
 
     var hingeGapSize = 0
 

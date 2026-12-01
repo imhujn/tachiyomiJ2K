@@ -832,7 +832,8 @@ class PagerPageHolder(
             delayPageUpdate {
                 val thirdPageIsStart = pages?.getOrNull(2)?.isStartPage == true
                 val extraPageIsEnd = extraPage?.isEndPage == true
-                if (page.index == 0 &&
+                if (!viewer.activity.manuallyShiftedPages &&
+                    page.index == 0 &&
                     (
                         (viewer.config.shiftDoublePage && !thirdPageIsStart) ||
                             extraPage?.isEndPage == true
@@ -858,27 +859,29 @@ class PagerPageHolder(
             if (extraPage?.index == 1 && extraPage?.isEndPage == null) {
                 earlyImageBitmap2 = setExtraPageBitmap(imageBytes2, isLTR)
             }
-            if (page.index == 1 &&
-                page.isEndPage == true &&
-                viewer.config.shiftDoublePage &&
-                (isFirstPageNotEnd || isThirdPageNotEnd)
-            ) {
-                shiftDoublePages(false)
-                return supportHingeIfThere(imageBytes.inputStream())
-            } else if (page.isEndPage == true &&
-                when (page.index) {
-                    // 3rd page shouldn't shift if the 1st page is a spread
-                    2 -> pages?.get(0)?.fullPage != true
-                    // 2nd page shouldn't shift if the 1st page is more likely an end page
-                    1 -> isFirstPageNotEnd
-                    // 1st page shouldn't shift if the 2nd page is definitely an end page
-                    0 -> extraPage?.endPageConfidence != 3 || page.endPageConfidence == 3
-                    else -> false
+            if (!viewer.activity.manuallyShiftedPages) {
+                if (page.index == 1 &&
+                    page.isEndPage == true &&
+                    viewer.config.shiftDoublePage &&
+                    (isFirstPageNotEnd || isThirdPageNotEnd)
+                ) {
+                    shiftDoublePages(false)
+                    return supportHingeIfThere(imageBytes.inputStream())
+                } else if (page.isEndPage == true &&
+                    when (page.index) {
+                        // 3rd page shouldn't shift if the 1st page is a spread
+                        2 -> pages?.get(0)?.fullPage != true
+                        // 2nd page shouldn't shift if the 1st page is more likely an end page
+                        1 -> isFirstPageNotEnd
+                        // 1st page shouldn't shift if the 2nd page is definitely an end page
+                        0 -> extraPage?.endPageConfidence != 3 || page.endPageConfidence == 3
+                        else -> false
+                    }
+                ) {
+                    shiftDoublePages(true)
+                    extraPage = null
+                    return supportHingeIfThere(imageBytes.inputStream())
                 }
-            ) {
-                shiftDoublePages(true)
-                extraPage = null
-                return supportHingeIfThere(imageBytes.inputStream())
             }
         } else if (shouldShiftAnyway && (page.index == 0 || page.index == 2)) {
             // if for some reason the first page should be by itself but its not, fix that
@@ -933,9 +936,11 @@ class PagerPageHolder(
                     if (extraPage.endPageConfidence != null) {
                         extraPage.endPageConfidence = 0
                     }
-                    shiftDoublePages(page.index == 0 || pages?.get(0)?.fullPage == true)
-                    this.extraPage = null
-                    return supportHingeIfThere(imageBytes.inputStream())
+                    if (!viewer.activity.manuallyShiftedPages) {
+                        shiftDoublePages(page.index == 0 || pages?.get(0)?.fullPage == true)
+                        this.extraPage = null
+                        return supportHingeIfThere(imageBytes.inputStream())
+                    }
                 }
             } else if (shouldSubShiftAnyway && page.index == 1 && !viewer.config.shiftDoublePage) {
                 shiftDoublePages(true)
